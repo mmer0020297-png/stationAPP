@@ -78,8 +78,10 @@ PRODUCTS = ["بنزين 91", "بنزين 95", "بنزين 98", "ديزل"]
 PRODUCT_KEYS = {"بنزين91": "بنزين 91", "بنزين95": "بنزين 95", "بنزين98": "بنزين 98", "ديزل": "ديزل"}
 GAS_PRODUCTS = ["بنزين 91", "بنزين 95", "بنزين 98"]
 
-DEFAULT_SELL = {"بنزين 91": 2.23, "بنزين 95": 2.38, "بنزين 98": 2.45, "ديزل": 1.83}
-DEFAULT_REF_SELL = {"بنزين 91": 2.18, "بنزين 95": 2.33, "بنزين 98": 2.45, "ديزل": 1.79}
+# أسعار البيع الافتراضية (شامل الضريبة)
+DEFAULT_SELL = {"بنزين 91": 2.18, "بنزين 95": 2.33, "بنزين 98": 0.0, "ديزل": 1.79}
+# سعر المرجع لهامش ويل (شامل الضريبة)، افتراضياً نفس سعر البيع
+DEFAULT_REF_SELL = {"بنزين 91": 2.18, "بنزين 95": 2.33, "بنزين 98": 0.0, "ديزل": 1.79}
 DEFAULT_BUY = {"بنزين 91": 2.0075, "بنزين 95": 2.1575, "بنزين 98": 2.30, "ديزل": 1.7325}
 DEFAULT_UNSUB_PRICE = {"بنزين 91": 2.0766, "بنزين 95": 2.2265, "بنزين 98": 0.0, "ديزل": 1.7497}
 
@@ -92,6 +94,7 @@ DEFAULT_EXPENSES = [
 ]
 
 UNSUB_KEY = {"بنزين 91": "91", "بنزين 95": "95", "بنزين 98": "98", "ديزل": "d"}
+# أعمدة إلزامية في نموذج المبيعات (للمخزون والتكلفة)
 SALES_COLUMNS = ["المنتج", "رصيد أول المدة", "الوارد", "رصيد آخر المدة", "التبخر"]
 
 MONEY = "#,##0.00"
@@ -268,6 +271,9 @@ def read_sales(file, sheet):
     missing_cols = [c for c in SALES_COLUMNS if c not in df.columns]
     if missing_cols:
         return None, missing_cols
+
+    # عمود اللترات المباعة شامل التقييس (اختياري: لو مش موجود بيتحسب من الخزان)
+    sold_col = next((c for c in df.columns if "اللترات المباعة" in c), None)
     has_cal = "التقييس" in df.columns
 
     result = {}
@@ -283,9 +289,12 @@ def read_sales(file, sheet):
         evap = num(r["التبخر"])
         cal = num(r["التقييس"]) if has_cal else 0.0
 
-        out_of_tank = opening + inflow - closing
-        sold_before_cal = out_of_tank - evap
-        sold_net = sold_before_cal - cal
+        out_of_tank = opening + inflow - closing                 # للتكلفة
+        if sold_col is not None and not pd.isna(r[sold_col]):
+            sold_before_cal = num(r[sold_col])                   # المكتوب في الشيت (شامل التقييس)
+        else:
+            sold_before_cal = out_of_tank - evap                 # لو مش مكتوب، بنحسبه من الخزان
+        sold_net = sold_before_cal - cal                         # صافي اللترات اللي اتباعت فعلاً
 
         result[PRODUCT_KEYS[key]] = {
             "opening": opening, "inflow": inflow, "closing": closing,
@@ -467,6 +476,7 @@ def build_excel(station, period, contract_no, model, inp, prev_tot, prev_period,
         ("inflow", "الوارد (لتر)", MONEY),
         ("closing", "رصيد آخر المدة (لتر)", MONEY),
         ("evap", "التبخر (لتر)", MONEY),
+        ("sold_bc", "اللترات المباعة شامل التقييس (لتر)", MONEY),
         ("cal", "التقييس (لتر)", MONEY),
         ("sell", "سعر البيع (شامل)", PRICE),
         ("ref", "سعر المرجع لهامش ويل (شامل)", PRICE),
@@ -598,7 +608,7 @@ def build_excel(station, period, contract_no, model, inp, prev_tot, prev_period,
         r = st_row["r"]
         fuel_row[p] = r
         row([p,
-             f"={I[('opening', p)]}+{I[('inflow', p)]}-{I[('closing', p)]}-{I[('evap', p)]}",
+             f"={I[('sold_bc', p)]}",
              f"={I[('cal', p)]}",
              f"=B{r}-C{r}",
              f"={I[('sell', p)]}",
@@ -1381,6 +1391,7 @@ with tab_report:
             "inflow": {p: D[p]["inflow"] for p in PRODUCTS},
             "closing": {p: D[p]["closing"] for p in PRODUCTS},
             "evap": {p: D[p]["evap"] for p in PRODUCTS},
+            "sold_bc": {p: D[p]["sold_before_cal"] for p in PRODUCTS},
             "cal": {p: D[p]["cal"] for p in PRODUCTS},
             "sell": SELL,
             "ref": REF,
@@ -1522,10 +1533,11 @@ with tab_history:
 
 with st.expander("ℹ️ شرح الحسبة"):
     st.write("اسم التقرير = اسم ملف نموذج المبيعات (من غير الامتداد)، وتقدر تغيّره من الخانة في الشريط الجانبي.")
-    st.write("سعر البيع قبل الضريبة = سعر البيع شامل ÷ 1.15.")
+    st.write("اللترات المباعة شامل التقييس = العمود اللي في نموذج المبيعات. لو مش موجود بيتحسب = رصيد أول + وارد − رصيد آخر − تبخر.")
+    st.write("صافي اللترات المباعة = اللترات المباعة شامل التقييس − التقييس. ده اللي اتباع فعلاً وعليه المبيعات.")
     st.write("مبلغ المبيعات الفعلي = صافي اللترات المباعة × سعر البيع شامل. الضريبة بتتطرح منه قبل حساب الربح.")
-    st.write("اللترات المباعة شامل التقييس = رصيد أول + وارد − رصيد آخر − تبخر. صافي اللترات = شامل التقييس − التقييس.")
     st.write("تكلفة البضاعة = (رصيد أول + وارد − رصيد آخر) × متوسط سعر الشراء قبل الضريبة.")
+    st.write("سعر البيع قبل الضريبة = سعر البيع شامل ÷ 1.15.")
     st.write("سعر المرجع قبل الضريبة = سعر المرجع شامل ÷ 1.15. ده بيتستخدم بس لحساب هامش ويل.")
     st.write("متوسط سعر الشراء = (مدعوم × سعره + غير مدعوم × سعره) ÷ إجمالي الوارد.")
     st.write("إجمالي الربح = المبيعات قبل الضريبة − تكلفة البضاعة.")
